@@ -318,12 +318,12 @@ async def baixar_pdf_sigsif(pais_escolhido, diretorio):
             quantidade_opcoes = await opcoes.count()
 
             nome_pais, valor_pais = pais_escolhido
-           
+
             pais_atual = nome_pais
 
-                print(f"País selecionado: {pais_atual}")
+            print(f"País selecionado: {pais_atual}")
 
-                await campo_pais.select_option(value=valor_pais)
+            await campo_pais.select_option(value=valor_pais)
 
             await page.wait_for_timeout(2000)
 
