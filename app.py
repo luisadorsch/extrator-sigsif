@@ -220,64 +220,250 @@ def preparar_chromium():
 
 
 async def baixar_pdf_sigsif(pais_escolhido, diretorio):
+
     preparar_chromium()
+
     async with async_playwright() as p:
+
         browser = await p.chromium.launch(headless=True)
+
         try:
             context = await browser.new_context(
                 accept_downloads=True,
                 viewport={"width": 1920, "height": 1080}
             )
+
             page = await context.new_page()
-            await page.goto(URL_SIGSIF, wait_until="domcontentloaded", timeout=60000)
+
+            print("Acessando SIGSIF...")
+
+            await page.goto(
+                URL_SIGSIF,
+                wait_until="domcontentloaded",
+                timeout=60000
+            )
+
             await page.wait_for_timeout(5000)
 
-            campo_pais = page.locator('select[name="p_id_pais"]')
-            await campo_pais.wait_for(state="visible", timeout=60000)
+            # ------------------------------------------
+            # LOCALIZAR PAÍS
+            # ------------------------------------------
+
+            campo_pais = page.locator(
+                'select[name="p_id_pais"]'
+            )
+
+            await campo_pais.wait_for(
+                state="visible",
+                timeout=60000
+            )
+
             opcoes = campo_pais.locator("option")
             quantidade_opcoes = await opcoes.count()
+
             busca = pais_escolhido.strip().upper()
             candidatos = []
 
             for i in range(quantidade_opcoes):
+
                 opcao = opcoes.nth(i)
+
                 texto = (await opcao.inner_text()).strip()
                 valor = await opcao.get_attribute("value")
+
                 if texto and valor:
+
                     if texto.upper() == busca:
                         candidatos = [(texto, valor)]
                         break
+
                     if busca in texto.upper():
                         candidatos.append((texto, valor))
 
             if not candidatos:
-                raise ValueError(f"País '{pais_escolhido}' não encontrado no SIGSIF.")
-            if len(candidatos) > 1:
-                opcoes_texto = ", ".join(texto for texto, _ in candidatos[:10])
                 raise ValueError(
-                    "O nome informado corresponde a mais de uma opção no SIGSIF. "
-                    f"Digite o nome completo. Opções encontradas: {opcoes_texto}"
+                    f"País '{pais_escolhido}' não encontrado no SIGSIF."
+                )
+
+            if len(candidatos) > 1:
+                opcoes_texto = ", ".join(
+                    texto for texto, _ in candidatos[:10]
+                )
+
+                raise ValueError(
+                    "O nome informado corresponde a mais de uma opção. "
+                    f"Digite o nome completo: {opcoes_texto}"
                 )
 
             pais_atual, valor_pais = candidatos[0]
+
+            print(f"País selecionado: {pais_atual}")
+
             await campo_pais.select_option(value=valor_pais)
+
             await page.wait_for_timeout(2000)
 
-            campo_area = page.locator('select[name="p_id_area"]')
-            await campo_area.wait_for(state="visible", timeout=60000)
-            await campo_area.select_option(value=VALOR_AREA_CARNE)
+            # ------------------------------------------
+            # SELECIONAR ÁREA CARNE
+            # ------------------------------------------
+
+            campo_area = page.locator(
+                'select[name="p_id_area"]'
+            )
+
+            await campo_area.wait_for(
+                state="visible",
+                timeout=60000
+            )
+
+            await campo_area.select_option(
+                value=VALOR_AREA_CARNE
+            )
+
             await page.wait_for_timeout(2000)
 
-            botao_relatorio = page.locator('input[name="consultar"]')
-            await botao_relatorio.wait_for(state="visible", timeout=30000)
-            async with page.expect_download(timeout=60000) as download_info:
+            print("Área CARNE selecionada.")
+
+            # ------------------------------------------
+            # PREPARAR CAPTURA DA RESPOSTA PDF
+            # ------------------------------------------
+
+            respostas_pdf = []
+
+            def registrar_resposta(response):
+
+                content_type = response.headers.get(
+                    "content-type", ""
+                ).lower()
+
+                if "application/pdf" in content_type:
+                    respostas_pdf.append(response)
+
+            # Monitorar respostas antes do clique
+            context.on("response", registrar_resposta)
+
+            # ------------------------------------------
+            # CLICAR EM RELATÓRIO E CAPTURAR NOVA ABA
+            # ------------------------------------------
+
+            botao_relatorio = page.locator(
+                'input[name="consultar"]'
+            )
+
+            await botao_relatorio.wait_for(
+                state="visible",
+                timeout=30000
+            )
+
+            print("Solicitando relatório ao SIGSIF...")
+
+            async with page.expect_popup(
+                timeout=60000
+            ) as popup_info:
+
                 await botao_relatorio.click()
-            download = await download_info.value
 
-            nome_pdf = "MAPA_" + re.sub(r'[\\/:*?"<>|]', "-", pais_atual) + ".pdf"
-            caminho_pdf = os.path.join(diretorio, nome_pdf)
-            await download.save_as(caminho_pdf)
+            aba_pdf = await popup_info.value
+
+            print("Nova aba aberta!")
+
+            await aba_pdf.wait_for_load_state(
+                "domcontentloaded",
+                timeout=60000
+            )
+
+            await aba_pdf.wait_for_timeout(3000)
+
+            print("URL do relatório:", aba_pdf.url)
+
+            # ------------------------------------------
+            # RECUPERAR CONTEÚDO DO PDF
+            # ------------------------------------------
+
+            conteudo_pdf = None
+
+            # Primeira tentativa:
+            # utilizar a resposta capturada do SIGSIF
+
+            for resposta in reversed(respostas_pdf):
+
+                try:
+                    conteudo = await resposta.body()
+
+                    if b"%PDF" in conteudo[:1024]:
+                        conteudo_pdf = conteudo
+                        break
+
+                except Exception:
+                    continue
+
+            # Segunda tentativa:
+            # solicitar diretamente o endereço do PDF
+
+            if conteudo_pdf is None:
+
+                url_pdf = aba_pdf.url
+
+                if not url_pdf.startswith("http"):
+                    raise Exception(
+                        "O SIGSIF abriu uma nova aba, mas não foi "
+                        "possível identificar o endereço HTTP do PDF."
+                    )
+
+                print("Tentando recuperar PDF diretamente...")
+
+                resposta = await context.request.get(
+                    url_pdf,
+                    timeout=60000
+                )
+
+                if not resposta.ok:
+                    raise Exception(
+                        f"Erro ao recuperar PDF. "
+                        f"Status HTTP: {resposta.status}"
+                    )
+
+                conteudo = await resposta.body()
+
+                if b"%PDF" not in conteudo[:1024]:
+                    raise Exception(
+                        "A resposta do SIGSIF não contém um PDF válido."
+                    )
+
+                conteudo_pdf = conteudo
+
+            # ------------------------------------------
+            # SALVAR PDF
+            # ------------------------------------------
+
+            nome_pdf = (
+                "MAPA_"
+                + re.sub(
+                    r'[\\/:*?"<>|]',
+                    "-",
+                    pais_atual
+                )
+                + ".pdf"
+            )
+
+            caminho_pdf = os.path.join(
+                diretorio,
+                nome_pdf
+            )
+
+            with open(caminho_pdf, "wb") as arquivo:
+                arquivo.write(conteudo_pdf)
+
+            print("PDF recuperado com sucesso!")
+            print("Arquivo:", caminho_pdf)
+            print(
+                "Tamanho:",
+                round(len(conteudo_pdf) / 1024, 2),
+                "KB"
+            )
+
             return caminho_pdf, pais_atual
+
         finally:
             await browser.close()
 
