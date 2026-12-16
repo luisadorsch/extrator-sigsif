@@ -434,21 +434,36 @@ async def baixar_pdf_sigsif(pais_escolhido, diretorio):
             # MONITORAR RESPOSTAS DO SIGSIF
             # ------------------------------------------
 
+           
             respostas_pdf = []
+            diagnosticos_http = []
 
-            # Guarda cada resposta que o navegador receber (não só PDFs) e
-            # registra no log o status, o tipo e o endereço.
+            # Registra as respostas recebidas do SIGSIF.
             def registrar_resposta(response):
+
                 respostas_pdf.append(response)
 
-                print(
-                    "RESPOSTA:",
-                    response.status,
-                    response.headers.get("content-type", ""),
-                    response.url
+                content_type = response.headers.get(
+                    "content-type", ""
                 )
 
-            # Passa a chamar a função acima em todas as abas da sessão.
+                content_length = response.headers.get(
+                    "content-length", ""
+                )
+
+                url_sem_parametros = response.url.split("?")[0]
+
+                diagnostico = (
+                    f"Status: {response.status} | "
+                    f"Tipo: {content_type} | "
+                    f"Tamanho: {content_length} | "
+                    f"URL: {url_sem_parametros}"
+                )
+
+                diagnosticos_http.append(diagnostico)
+
+                print("RESPOSTA:", diagnostico)
+
             context.on("response", registrar_resposta)
 
 
@@ -520,23 +535,24 @@ async def baixar_pdf_sigsif(pais_escolhido, diretorio):
 
             # Se nenhum PDF foi encontrado, registra as respostas no log e
             # interrompe o processo com uma mensagem de erro.
+           
+
             if conteudo_pdf is None:
 
-                print("Nenhum PDF válido foi capturado.")
+                detalhes = "\n".join(
+                    diagnosticos_http[-30:]
+                )
 
-                print("Respostas observadas:")
-
-                for resposta in respostas_pdf:
-                    print(
-                        resposta.status,
-                        resposta.headers.get("content-type", ""),
-                        resposta.url
+                if not detalhes:
+                    detalhes = (
+                        "Nenhuma resposta HTTP foi registrada."
                     )
 
                 raise Exception(
-                    "O SIGSIF abriu o relatório, mas não foi possível "
-                    "capturar o conteúdo PDF. Verifique as respostas "
-                    "HTTP registradas nos logs."
+                    "O SIGSIF abriu o relatório, mas o PDF "
+                    "não foi capturado.\n\n"
+                    "DIAGNÓSTICO DAS RESPOSTAS RECEBIDAS:\n\n"
+                    + detalhes
                 )
 
             
