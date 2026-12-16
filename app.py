@@ -3,6 +3,8 @@
 # Finalidade: extração, organização e exportação de informações para Excel.
 # Aplicação: https://habilitados-pais.streamlit.app/
 
+# Bibliotecas padrão do Python: execução assíncrona, caminhos de arquivos,
+# expressões regulares, arquivos temporários e execução de outros programas.
 import asyncio
 import os
 import re
@@ -11,12 +13,16 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Bibliotecas externas:
+# fitz (PyMuPDF) lê o PDF, pandas monta a tabela, streamlit cria a interface
+# web e playwright controla o navegador que acessa o SIGSIF.
 import fitz
 import pandas as pd
 import streamlit as st
 from playwright.async_api import async_playwright
 
 
+# Endereço da consulta no SIGSIF e código da área "CARNE" no formulário do site.
 URL_SIGSIF = (
     "https://sigsif.agricultura.gov.br/"
     "sigsif_cons/%21ap_exportador_nac_pais_rep_net"
@@ -24,61 +30,88 @@ URL_SIGSIF = (
 VALOR_AREA_CARNE = "1"
 
 
+# Limpa um texto: troca sequências de espaços e quebras de linha por um único
+# espaço e remove os espaços do início e do fim.
 def normalizar_texto(texto):
     return re.sub(r"\s+", " ", texto).strip()
 
 
+# Verifica se o texto tem formato de número de S.I.F. (de 1 a 5 dígitos).
+# Retorna True ou False.
 def eh_sif(texto):
     return bool(re.fullmatch(r"\d{1,5}", texto.strip()))
 
 
+# Verifica se o texto tem formato de data (dd/mm/aaaa).
+# Confere apenas o formato, não se a data existe no calendário.
 def eh_data(texto):
     return bool(re.fullmatch(r"\d{2}/\d{2}/\d{4}", texto.strip()))
 
 
+# Encontra os números de S.I.F. de uma página do PDF.
 def localizar_sifs(page):
+    # Cada palavra vem com suas coordenadas na página (x = horizontal,
+    # y = vertical) e com os números de bloco, linha e posição.
     palavras = page.get_text("words")
     sifs = []
     for w in palavras:
         x0, y0, x1, y1, texto, bloco, linha, palavra = w
+        # Considera S.I.F. apenas os números que estão na faixa horizontal
+        # da coluna de S.I.F. (x entre 220 e 260).
         if 220 <= x0 <= 260 and eh_sif(texto):
             sifs.append({"sif": texto.strip(), "y": y0})
+    # Retorna os S.I.F. ordenados de cima para baixo.
     return sorted(sifs, key=lambda x: x["y"])
 
 
+# Monta o nome do estabelecimento de um S.I.F.
+# y_inicio e y_fim delimitam a faixa vertical que pertence àquele S.I.F.
 def extrair_estabelecimento(page, y_inicio, y_fim):
     partes = []
     for w in page.get_text("words"):
         x0, y0, x1, y1, texto, bloco, linha, palavra = w
+        # Seleciona as palavras da coluna do estabelecimento (x de 55 a 220).
         if 55 <= x0 < 220 and y_inicio - 1 <= y0 < y_fim - 1:
             partes.append(w)
+    # Ordena na sequência de leitura (de cima para baixo, da esquerda para a
+    # direita) e junta as palavras em um único texto.
     partes.sort(key=lambda x: (x[1], x[0]))
     return normalizar_texto(" ".join(w[4] for w in partes))
 
 
+# Monta o nome do município de um S.I.F.
 def extrair_municipio(page, y_inicio, y_fim):
     partes = []
     for w in page.get_text("words"):
         x0, y0, x1, y1, texto, bloco, linha, palavra = w
+        # Seleciona as palavras da coluna do município (x de 295 a 410).
         if 295 <= x0 < 410 and y_inicio - 1 <= y0 < y_fim - 1:
             partes.append(w)
+    # Ordena na sequência de leitura e junta as palavras.
     partes.sort(key=lambda x: (x[1], x[0]))
     return normalizar_texto(" ".join(w[4] for w in partes))
 
 
+# Obtém a UF (estado) de um S.I.F.
 def extrair_uf(page, y_inicio, y_fim):
     partes = []
     for w in page.get_text("words"):
         x0, y0, x1, y1, texto, bloco, linha, palavra = w
+        # Seleciona as palavras da coluna da UF (x de 260 a 295).
         if 260 <= x0 < 295 and y_inicio - 1 <= y0 < y_fim - 1:
             partes.append(w)
+    # Ordena na sequência de leitura e junta as palavras.
     partes.sort(key=lambda x: (x[1], x[0]))
     return normalizar_texto(" ".join(w[4] for w in partes))
 
 
+# Identifica os produtos de uma página, juntando em um só os nomes que
+# ocupam mais de uma linha.
 def localizar_produtos(page):
     palavras = page.get_text("words")
     linhas = {}
+    # 1ª etapa: separa as palavras da coluna de produtos (x de 400 a 650),
+    # ignorando o topo e o rodapé (y fora de 100 a 560), e as agrupa por linha.
     for w in palavras:
         x0, y0, x1, y1, texto, bloco, linha, palavra = w
         if 400 <= x0 < 650 and 100 <= y0 <= 560:
@@ -87,6 +120,8 @@ def localizar_produtos(page):
                 linhas[chave] = {"bloco": bloco, "linha": linha, "y": y0, "palavras": []}
             linhas[chave]["palavras"].append(w)
 
+    # 2ª etapa: ordena as linhas de cima para baixo e monta o texto de cada
+    # uma, com as palavras da esquerda para a direita.
     linhas_ordenadas = sorted(linhas.values(), key=lambda x: x["y"])
     linhas_texto = []
     for item in linhas_ordenadas:
@@ -98,12 +133,14 @@ def localizar_produtos(page):
                 "bloco": item["bloco"], "linha": item["linha"]
             })
 
+    # 3ª etapa: junta as linhas em produtos.
     produtos = []
     produto_atual = None
     bloco_atual = None
     for linha in linhas_texto:
         texto = linha["texto"]
         bloco = linha["bloco"]
+        # Mudança de bloco no PDF: guarda o produto anterior e inicia um novo.
         if bloco != bloco_atual:
             if produto_atual is not None:
                 produtos.append(produto_atual)
@@ -113,6 +150,8 @@ def localizar_produtos(page):
             }
             bloco_atual = bloco
             continue
+        # No mesmo bloco, uma linha que começa com "PRODUTOS" também inicia
+        # um novo produto.
         if texto.upper().startswith("PRODUTOS"):
             if produto_atual is not None:
                 produtos.append(produto_atual)
@@ -120,31 +159,39 @@ def localizar_produtos(page):
                 "produto": texto, "y": linha["y"],
                 "data_validade": "", "data_suspensao": ""
             }
+        # Caso contrário, a linha é continuação do produto atual.
         elif produto_atual is not None:
             produto_atual["produto"] = normalizar_texto(produto_atual["produto"] + " " + texto)
 
+    # Guarda o último produto, que ainda não havia sido adicionado.
     if produto_atual is not None:
         produtos.append(produto_atual)
     return produtos
 
 
+# Encontra as datas de validade e de suspensão de uma página.
 def localizar_datas(page):
     validades, suspensoes = [], []
     for w in page.get_text("words"):
         x0, y0, x1, y1, texto, bloco, linha, palavra = w
+        # Ignora o que não é data e o que está no topo ou no rodapé.
         if not eh_data(texto) or y0 < 100 or y0 > 560:
             continue
+        # O centro horizontal da palavra indica a qual coluna a data pertence.
         cx = (x0 + x1) / 2
         if 650 <= cx <= 720:
             validades.append({"data_validade": texto.strip(), "y": y0})
         elif 740 <= cx <= 800:
             suspensoes.append({"data_suspensao": texto.strip(), "y": y0})
+    # Retorna as duas listas ordenadas de cima para baixo.
     return {
         "validades": sorted(validades, key=lambda x: x["y"]),
         "suspensoes": sorted(suspensoes, key=lambda x: x["y"])
     }
 
 
+# Extrai o texto de um produto dentro da faixa vertical informada
+# (do início deste produto até o início do próximo).
 def extrair_texto_produto(page, y_inicio, y_fim):
     partes = []
     for w in page.get_text("words"):
@@ -155,12 +202,16 @@ def extrair_texto_produto(page, y_inicio, y_fim):
     return normalizar_texto(" ".join(w[4] for w in partes))
 
 
+# Reúne todas as informações de uma página e devolve uma lista de registros,
+# um para cada combinação de S.I.F. e produto.
 def processar_pagina(page, numero_pagina):
     sifs = localizar_sifs(page)
     produtos = localizar_produtos(page)
     datas = localizar_datas(page)
     validades, suspensoes = datas["validades"], datas["suspensoes"]
 
+    # Associa a cada produto as datas que estão praticamente na mesma altura
+    # (diferença de até 5 pontos). Havendo mais de uma, usa a mais próxima.
     for produto in produtos:
         candidatas = [d for d in validades if abs(d["y"] - produto["y"]) <= 5]
         if candidatas:
@@ -170,6 +221,8 @@ def processar_pagina(page, numero_pagina):
             produto["data_suspensao"] = min(candidatas, key=lambda d: abs(d["y"] - produto["y"]))["data_suspensao"]
 
     registros = []
+    # Percorre cada S.I.F. A área dele vai até o próximo S.I.F. ou, no caso
+    # do último, até o limite inferior da página (560).
     for i, registro_sif in enumerate(sifs):
         sif, y_sif = registro_sif["sif"], registro_sif["y"]
         y_proximo_sif = sifs[i + 1]["y"] if i + 1 < len(sifs) else 560
@@ -177,11 +230,14 @@ def processar_pagina(page, numero_pagina):
         municipio = extrair_municipio(page, y_sif, y_proximo_sif)
         uf = extrair_uf(page, y_sif, y_proximo_sif)
 
+        # Seleciona os produtos que estão dentro da área deste S.I.F.
         produtos_sif = []
         for j, produto in enumerate(produtos):
             y_produto = produto["y"]
             if y_produto <= y_sif or y_produto >= y_proximo_sif:
                 continue
+            # O texto do produto termina onde começa o próximo produto
+            # ou o próximo S.I.F., o que vier primeiro.
             y_proximo_produto = produtos[j + 1]["y"] if j + 1 < len(produtos) else y_proximo_sif
             y_fim = min(y_proximo_produto, y_proximo_sif)
             texto_produto = extrair_texto_produto(page, y_produto, y_fim)
@@ -192,6 +248,8 @@ def processar_pagina(page, numero_pagina):
                     "dt_suspensao": produto["data_suspensao"]
                 })
 
+        # Cria uma linha da futura planilha para cada produto, repetindo os
+        # dados do estabelecimento.
         for produto in produtos_sif:
             registros.append({
                 "Página": numero_pagina,
@@ -206,6 +264,8 @@ def processar_pagina(page, numero_pagina):
     return registros
 
 
+# Instala o navegador Chromium usado pelo Playwright.
+# O cache do Streamlit evita que a instalação se repita a cada interação.
 @st.cache_resource(show_spinner="Preparando o navegador na primeira execução...")
 def preparar_chromium():
     # O ambiente hospedado pode não ter o navegador do Playwright instalado.
@@ -221,24 +281,30 @@ def preparar_chromium():
 
 #Carregar lista de países
 
+# Busca no SIGSIF a lista de países disponíveis.
+# O resultado fica em cache por 86400 segundos (24 horas).
 @st.cache_data(ttl=86400, show_spinner="Carregando países disponíveis no SIGSIF...")
 def carregar_paises_sigsif():
 
+    # Função interna assíncrona que abre o site e lê o campo de países.
     async def consultar_paises():
 
         async with async_playwright() as p:
 
+            # Abre o navegador em modo invisível (headless).
             browser = await p.chromium.launch(headless=True)
 
             try:
                 page = await browser.new_page()
 
+                # Acessa a página de consulta (espera de até 60 segundos).
                 await page.goto(
                     URL_SIGSIF,
                     wait_until="domcontentloaded",
                     timeout=60000
                 )
 
+                # Localiza a caixa de seleção de país.
                 campo_pais = page.locator(
                     'select[name="p_id_pais"]'
                 )
@@ -248,6 +314,7 @@ def carregar_paises_sigsif():
                     timeout=60000
                 )
 
+                # Aguarda até que a lista tenha sido preenchida com opções.
                 await page.wait_for_function(
                     """() => {
                         const campo = document.querySelector(
@@ -258,6 +325,7 @@ def carregar_paises_sigsif():
                     timeout=60000
                 )
 
+                # Lê o nome e o código de cada país, descartando opções vazias.
                 opcoes = await campo_pais.locator("option").evaluate_all(
                     """options => options.map(opcao => ({
                         nome: opcao.textContent.trim(),
@@ -267,14 +335,18 @@ def carregar_paises_sigsif():
 
                 return opcoes
 
+            # Fecha o navegador mesmo que ocorra algum erro.
             finally:
                 await browser.close()
 
+    # Garante que o navegador está instalado e executa a consulta.
     preparar_chromium()
 
     return asyncio.run(consultar_paises())
 
 
+# Acessa o SIGSIF, escolhe o país e a área CARNE, gera o relatório e salva o
+# PDF na pasta informada. Retorna o caminho do arquivo e o nome do país.
 async def baixar_pdf_sigsif(pais_escolhido, diretorio):
 
     preparar_chromium()
@@ -284,6 +356,8 @@ async def baixar_pdf_sigsif(pais_escolhido, diretorio):
         browser = await p.chromium.launch(headless=True)
 
         try:
+            # Cria uma sessão do navegador que permite downloads, com tela
+            # de 1920 x 1080.
             context = await browser.new_context(
                 accept_downloads=True,
                 viewport={"width": 1920, "height": 1080}
@@ -299,6 +373,7 @@ async def baixar_pdf_sigsif(pais_escolhido, diretorio):
                 timeout=60000
             )
 
+            # Pausa de 5 segundos para a página terminar de carregar.
             await page.wait_for_timeout(5000)
 
             # ------------------------------------------
@@ -314,9 +389,11 @@ async def baixar_pdf_sigsif(pais_escolhido, diretorio):
                 timeout=60000
             )
 
+            # Conta as opções da lista (o valor não é usado depois).
             opcoes = campo_pais.locator("option")
             quantidade_opcoes = await opcoes.count()
 
+            # pais_escolhido é um par (nome, código) vindo da interface.
             nome_pais, valor_pais = pais_escolhido
 
             pais_atual = nome_pais
@@ -359,6 +436,8 @@ async def baixar_pdf_sigsif(pais_escolhido, diretorio):
 
             respostas_pdf = []
 
+            # Guarda cada resposta que o navegador receber (não só PDFs) e
+            # registra no log o status, o tipo e o endereço.
             def registrar_resposta(response):
                 respostas_pdf.append(response)
 
@@ -369,6 +448,7 @@ async def baixar_pdf_sigsif(pais_escolhido, diretorio):
                     response.url
                 )
 
+            # Passa a chamar a função acima em todas as abas da sessão.
             context.on("response", registrar_resposta)
 
 
@@ -387,6 +467,8 @@ async def baixar_pdf_sigsif(pais_escolhido, diretorio):
 
             print("Solicitando relatório ao SIGSIF...")
 
+            # Prepara a espera pela nova aba antes de clicar, para não
+            # perder o momento em que ela é aberta.
             async with page.expect_popup(
                 timeout=60000
             ) as popup_info:
@@ -412,14 +494,17 @@ async def baixar_pdf_sigsif(pais_escolhido, diretorio):
 
             conteudo_pdf = None
 
+            # Procura o PDF entre as respostas, começando pela mais recente.
             for resposta in reversed(respostas_pdf):
 
                 try:
+                    # Só interessam as respostas bem-sucedidas.
                     if resposta.status != 200:
                         continue
 
                     conteudo = await resposta.body()
 
+                    # Arquivos PDF têm a assinatura "%PDF" no início.
                     if b"%PDF" in conteudo[:2048]:
 
                         conteudo_pdf = conteudo
@@ -433,6 +518,8 @@ async def baixar_pdf_sigsif(pais_escolhido, diretorio):
                 except Exception as erro:
                     print("Falha ao ler resposta:", erro)
 
+            # Se nenhum PDF foi encontrado, registra as respostas no log e
+            # interrompe o processo com uma mensagem de erro.
             if conteudo_pdf is None:
 
                 print("Nenhum PDF válido foi capturado.")
@@ -457,6 +544,8 @@ async def baixar_pdf_sigsif(pais_escolhido, diretorio):
             # SALVAR PDF
             # ------------------------------------------
 
+            # Monta o nome do arquivo, trocando por "-" os caracteres que não
+            # são permitidos em nomes de arquivos.
             nome_pdf = (
                 "MAPA_"
                 + re.sub(
@@ -472,6 +561,7 @@ async def baixar_pdf_sigsif(pais_escolhido, diretorio):
                 nome_pdf
             )
 
+            # Grava o conteúdo em modo binário ("wb").
             with open(caminho_pdf, "wb") as arquivo:
                 arquivo.write(conteudo_pdf)
 
@@ -489,21 +579,26 @@ async def baixar_pdf_sigsif(pais_escolhido, diretorio):
             await browser.close()
 
 
+# Lê o PDF página por página, monta a tabela e gera o arquivo Excel.
+# Retorna a tabela, o caminho do Excel e o nome do arquivo.
 def gerar_excel(caminho_pdf, pais_atual):
     todos_registros = []
     with fitz.open(caminho_pdf) as doc:
         total_paginas = len(doc)
+        # Barra de progresso exibida na interface.
         progresso = st.progress(0, text="Processando PDF...")
         for i, page in enumerate(doc, start=1):
             todos_registros.extend(processar_pagina(page, i))
             progresso.progress(i / max(total_paginas, 1), text=f"Processando página {i} de {total_paginas}...")
         progresso.empty()
 
+    # Define a ordem das colunas e cria a tabela (DataFrame).
     colunas = [
         "Página", "S.I.F.", "Estabelecimento", "UF", "Município",
         "Produto", "Dt. Validade", "Dt. Suspensão"
     ]
     df = pd.DataFrame(todos_registros, columns=colunas)
+    # Salva o Excel na mesma pasta do PDF, em uma aba chamada "Dados".
     nome_excel = "MAPA_" + re.sub(r'[\\/:*?"<>|]', "-", pais_atual) + "_produtos_autorizados.xlsx"
     caminho_excel = os.path.join(os.path.dirname(caminho_pdf), nome_excel)
     with pd.ExcelWriter(caminho_excel, engine="openpyxl") as writer:
@@ -511,6 +606,11 @@ def gerar_excel(caminho_pdf, pais_atual):
     return df, caminho_excel, nome_excel
 
 
+# ==========================================
+# INTERFACE DO APLICATIVO (STREAMLIT)
+# ==========================================
+
+# Configura a aba do navegador e exibe o título e a explicação inicial.
 st.set_page_config(page_title="Extrator SIGSIF", page_icon="📊", layout="centered")
 st.title("📊 Extrator SIGSIF")
 st.caption("Consulta de estabelecimentos e produtos autorizados para exportação")
@@ -526,14 +626,17 @@ PAISES = [
 ]
 
 
+# Carrega os países e cria a caixa de seleção com busca.
 try:
     lista_paises = carregar_paises_sigsif()
 
+    # Converte cada país em um par (nome, código).
     paises_formatados = [
         (pais["nome"], pais["valor"])
         for pais in lista_paises
     ]
 
+    # Mostra apenas o nome ao usuário; começa sem nenhum país selecionado.
     pais_escolhido = st.selectbox(
         "País de destino",
         options=paises_formatados,
@@ -543,24 +646,30 @@ try:
         help="Selecione o país conforme cadastrado no SIGSIF."
     )
 
+# Se a lista não puder ser carregada, exibe o erro na tela.
 except Exception as e:
     st.error(f"Não foi possível carregar os países do SIGSIF: {e}")
     pais_escolhido = None
 
 st.info("Área consultada: CARNE")
 
+# Botão principal: fica desabilitado enquanto nenhum país for escolhido.
+# O bloco abaixo só é executado quando o usuário clica nele.
 if st.button(
     "🔎 Extrair dados e gerar Excel",
     type="primary",
     use_container_width=True,
     disabled=pais_escolhido is None
 ):
+    # Caixa de status que mostra o andamento ao usuário.
     with st.status("Iniciando extração...", expanded=True) as status:
         try:
             st.write("Acessando o SIGSIF e localizando o país...")
 
+            # Pasta temporária: é apagada automaticamente ao final do bloco.
             with tempfile.TemporaryDirectory() as temp_dir:
 
+                # Etapa 1: baixar o PDF.
                 caminho_pdf, pais_atual = asyncio.run(
                     baixar_pdf_sigsif(pais_escolhido, temp_dir)
                 )
@@ -568,10 +677,12 @@ if st.button(
                 st.write(f"Relatório obtido para: **{pais_atual}**")
                 st.write("Transformando o PDF em uma planilha Excel...")
 
+                # Etapa 2: transformar o PDF em Excel.
                 df, caminho_excel, nome_excel = gerar_excel(
                     caminho_pdf, pais_atual
                 )
 
+                # Etapa 3: avisar se não houver dados ou mostrar o resultado.
                 if df.empty:
                     st.warning(
                         "O PDF foi processado, mas não há registro de informações."
@@ -581,8 +692,11 @@ if st.button(
                         f"Extração concluída: {len(df):,} registros encontrados."
                     )
 
+                    # Prévia com as 30 primeiras linhas.
                     st.dataframe(df.head(30), use_container_width=True)
 
+                    # Lê o Excel para a memória antes que a pasta temporária
+                    # seja apagada.
                     with open(caminho_excel, "rb") as f:
                         excel_bytes = f.read()
 
@@ -600,6 +714,7 @@ if st.button(
                     expanded=False
                 )
 
+        # Qualquer erro no processo é exibido ao usuário, com uma orientação.
         except Exception as e:
             status.update(
                 label="Não foi possível concluir a extração",
