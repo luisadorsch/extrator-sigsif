@@ -16,6 +16,55 @@ import pandas as pd
 import streamlit as st
 from playwright.async_api import async_playwright
 
+
+# ============================================================
+# TESTE DE CONEXÃO DO STREAMLIT COM O SIGSIF
+# ============================================================
+
+import requests
+
+URL_TESTE = "https://sigsif.agricultura.gov.br/sigsif_cons/!ap_estabelec_nacional_cons"
+
+st.subheader("Diagnóstico de conexão com o SIGSIF")
+
+if st.button("Testar conexão com o MAPA"):
+
+    try:
+        resposta = requests.get(
+            URL_TESTE,
+            timeout=30,
+            headers={
+                "User-Agent": "Mozilla/5.0"
+            }
+        )
+
+        st.write("Status HTTP:", resposta.status_code)
+        st.write("URL final:", resposta.url)
+        st.write(
+            "Content-Type:",
+            resposta.headers.get("Content-Type")
+        )
+        st.write(
+            "Servidor:",
+            resposta.headers.get("Server", "Não informado")
+        )
+
+        if resposta.status_code == 200:
+            st.success("O servidor conseguiu acessar a página do SIGSIF.")
+
+        elif resposta.status_code == 403:
+            st.error("O SIGSIF recusou esta requisição.")
+
+        else:
+            st.warning(
+                f"O SIGSIF respondeu com HTTP {resposta.status_code}."
+            )
+
+    except Exception as erro:
+        st.error(f"Falha na conexão: {erro}")
+
+
+
 URL_SIGSIF = (
     "https://sigsif.agricultura.gov.br/"
     "sigsif_cons/%21ap_exportador_nac_pais_rep_net"
