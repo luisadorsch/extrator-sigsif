@@ -537,22 +537,59 @@ async def baixar_pdf_sigsif(pais_escolhido, diretorio):
             # interrompe o processo com uma mensagem de erro.
            
 
+           
             if conteudo_pdf is None:
 
                 detalhes = "\n".join(
                     diagnosticos_http[-30:]
                 )
 
-                if not detalhes:
-                    detalhes = (
-                        "Nenhuma resposta HTTP foi registrada."
-                    )
+                # Investiga a resposta que recusou o acesso.
+                detalhe_403 = ""
+
+                for resposta in reversed(respostas_pdf):
+
+                    if resposta.status == 403:
+
+                        try:
+                            corpo = await resposta.text()
+
+                            # Retira as tags HTML para facilitar a leitura.
+                            corpo_limpo = re.sub(
+                                r"<[^>]+>",
+                                " ",
+                                corpo
+                            )
+
+                            corpo_limpo = normalizar_texto(
+                                corpo_limpo
+                            )
+
+                            detalhe_403 = (
+                                "\n\nCONTEÚDO DA RESPOSTA HTTP 403:\n"
+                                + corpo_limpo[:2000]
+                            )
+
+                            # Registra também o redirecionamento, se houver.
+                            detalhe_403 += (
+                                "\n\nLOCALIZAÇÃO DO REDIRECIONAMENTO: "
+                                + resposta.headers.get("location", "Não informado")
+                            )
+
+                            break
+
+                        except Exception as erro:
+                            detalhe_403 = (
+                                "\nNão foi possível ler o conteúdo "
+                                "da resposta 403: " + str(erro)
+                            )
 
                 raise Exception(
-                    "O SIGSIF abriu o relatório, mas o PDF "
-                    "não foi capturado.\n\n"
-                    "DIAGNÓSTICO DAS RESPOSTAS RECEBIDAS:\n\n"
+                    "O SIGSIF abriu o relatório, mas o servidor "
+                    "não permitiu obter o PDF.\n\n"
+                    "DIAGNÓSTICO DAS RESPOSTAS:\n\n"
                     + detalhes
+                    + detalhe_403
                 )
 
             
