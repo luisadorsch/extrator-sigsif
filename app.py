@@ -589,3 +589,102 @@ if st.button("🔎 Extrair dados e gerar Excel", type="primary", use_container_w
                 st.error(str(e))
                 st.info("Se o erro persistir, pode ser uma mudança no SIGSIF, indisponibilidade do site ou limitação do ambiente de hospedagem.")
 st.caption("Ferramenta de apoio. Confira os dados extraídos antes de utilizá-los em documentos oficiais.")
+
+
+# ============================================================
+# TESTE DE ABERTURA DO RELATÓRIO SIGSIF
+# ============================================================
+
+if st.button("Diagnosticar abertura do PDF"):
+
+    import asyncio
+    from playwright.async_api import async_playwright
+
+    async def diagnosticar():
+
+        async with async_playwright() as p:
+
+            browser = await p.chromium.launch(
+                headless=True
+            )
+
+            context = await browser.new_context()
+
+            page = await context.new_page()
+
+            # Registrar respostas do SIGSIF
+            def monitorar(response):
+
+                print(
+                    "STATUS:", response.status,
+                    "| TIPO:", response.headers.get(
+                        "content-type", ""
+                    ),
+                    "| URL:", response.url
+                )
+
+            context.on("response", monitorar)
+
+            print("Acessando SIGSIF...")
+
+            await page.goto(
+                URL_SIGSIF,
+                wait_until="domcontentloaded",
+                timeout=60000
+            )
+
+            await page.wait_for_timeout(5000)
+
+            # Selecionar CHINA
+            await page.locator(
+                'select[name="p_id_pais"]'
+            ).select_option(label="CHINA")
+
+            await page.wait_for_timeout(2000)
+
+            # Selecionar CARNE
+            await page.locator(
+                'select[name="p_id_area"]'
+            ).select_option(
+                value=VALOR_AREA_CARNE
+            )
+
+            await page.wait_for_timeout(2000)
+
+            print("Solicitando relatório...")
+
+            async with page.expect_popup(
+                timeout=60000
+            ) as popup_info:
+
+                await page.locator(
+                    'input[name="consultar"]'
+                ).click()
+
+            nova_aba = await popup_info.value
+
+            await nova_aba.wait_for_load_state(
+                "domcontentloaded",
+                timeout=60000
+            )
+
+            await nova_aba.wait_for_timeout(5000)
+
+            print("\n========== RESULTADO ==========")
+
+            print("URL da nova aba:", nova_aba.url)
+
+            print(
+                "Título:",
+                await nova_aba.title()
+            )
+
+            print(
+                "Content-Type da navegação:",
+                nova_aba.url
+            )
+
+            await browser.close()
+
+    asyncio.run(diagnosticar())
+
