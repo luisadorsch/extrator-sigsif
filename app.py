@@ -219,6 +219,61 @@ def preparar_chromium():
     )
     return True
 
+#Carregar lista de países
+
+@st.cache_data(ttl=86400, show_spinner="Carregando países disponíveis no SIGSIF...")
+def carregar_paises_sigsif():
+
+    async def consultar_paises():
+
+        async with async_playwright() as p:
+
+            browser = await p.chromium.launch(headless=True)
+
+            try:
+                page = await browser.new_page()
+
+                await page.goto(
+                    URL_SIGSIF,
+                    wait_until="domcontentloaded",
+                    timeout=60000
+                )
+
+                campo_pais = page.locator(
+                    'select[name="p_id_pais"]'
+                )
+
+                await campo_pais.wait_for(
+                    state="visible",
+                    timeout=60000
+                )
+
+                await page.wait_for_function(
+                    """() => {
+                        const campo = document.querySelector(
+                            'select[name="p_id_pais"]'
+                        );
+                        return campo && campo.options.length > 1;
+                    }""",
+                    timeout=60000
+                )
+
+                opcoes = await campo_pais.locator("option").evaluate_all(
+                    """options => options.map(opcao => ({
+                        nome: opcao.textContent.trim(),
+                        valor: opcao.value
+                    })).filter(opcao => opcao.nome && opcao.valor)"""
+                )
+
+                return opcoes
+
+            finally:
+                await browser.close()
+
+    preparar_chromium()
+
+    return asyncio.run(consultar_paises())
+
 
 async def baixar_pdf_sigsif(pais_escolhido, diretorio):
 
@@ -262,45 +317,13 @@ async def baixar_pdf_sigsif(pais_escolhido, diretorio):
             opcoes = campo_pais.locator("option")
             quantidade_opcoes = await opcoes.count()
 
-            busca = pais_escolhido.strip().upper()
-            candidatos = []
+            nome_pais, valor_pais = pais_escolhido
+           
+            pais_atual = nome_pais
 
-            for i in range(quantidade_opcoes):
+                print(f"País selecionado: {pais_atual}")
 
-                opcao = opcoes.nth(i)
-
-                texto = (await opcao.inner_text()).strip()
-                valor = await opcao.get_attribute("value")
-
-                if texto and valor:
-
-                    if texto.upper() == busca:
-                        candidatos = [(texto, valor)]
-                        break
-
-                    if busca in texto.upper():
-                        candidatos.append((texto, valor))
-
-            if not candidatos:
-                raise ValueError(
-                    f"País '{pais_escolhido}' não encontrado no SIGSIF."
-                )
-
-            if len(candidatos) > 1:
-                opcoes_texto = ", ".join(
-                    texto for texto, _ in candidatos[:10]
-                )
-
-                raise ValueError(
-                    "O nome informado corresponde a mais de uma opção. "
-                    f"Digite o nome completo: {opcoes_texto}"
-                )
-
-            pais_atual, valor_pais = candidatos[0]
-
-            print(f"País selecionado: {pais_atual}")
-
-            await campo_pais.select_option(value=valor_pais)
+                await campo_pais.select_option(value=valor_pais)
 
             await page.wait_for_timeout(2000)
 
@@ -505,13 +528,27 @@ PAISES = [
     # A lista completa será carregada do SIGSIF
 ]
 
-pais_escolhido = st.selectbox(
-    "Selecione o país:",
-    options=PAISES,
-    index=None,
-    placeholder="Digite para pesquisar um país...",
-    help="Pesquise pelo nome do país e selecione uma opção."
-)
+
+try:
+    lista_paises = carregar_paises_sigsif()
+
+    paises_formatados = [
+        (pais["nome"], pais["valor"])
+        for pais in lista_paises
+    ]
+
+    pais_escolhido = st.selectbox(
+        "País de destino",
+        options=paises_formatados,
+        index=None,
+        format_func=lambda pais: pais[0],
+        placeholder="Digite para pesquisar um país...",
+        help="Selecione o país conforme cadastrado no SIGSIF."
+    )
+
+except Exception as e:
+    st.error(f"Não foi possível carregar os países do SIGSIF: {e}")
+    pais_escolhido = None
 
 st.info("Área consultada: CARNE")
 
