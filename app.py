@@ -17,54 +17,6 @@ import streamlit as st
 from playwright.async_api import async_playwright
 
 
-# ============================================================
-# TESTE DE CONEXÃO DO STREAMLIT COM O SIGSIF
-# ============================================================
-
-import requests
-
-URL_TESTE = "https://sigsif.agricultura.gov.br/sigsif_cons/!ap_estabelec_nacional_cons"
-
-st.subheader("Diagnóstico de conexão com o SIGSIF")
-
-if st.button("Testar conexão com o MAPA"):
-
-    try:
-        resposta = requests.get(
-            URL_TESTE,
-            timeout=30,
-            headers={
-                "User-Agent": "Mozilla/5.0"
-            }
-        )
-
-        st.write("Status HTTP:", resposta.status_code)
-        st.write("URL final:", resposta.url)
-        st.write(
-            "Content-Type:",
-            resposta.headers.get("Content-Type")
-        )
-        st.write(
-            "Servidor:",
-            resposta.headers.get("Server", "Não informado")
-        )
-
-        if resposta.status_code == 200:
-            st.success("O servidor conseguiu acessar a página do SIGSIF.")
-
-        elif resposta.status_code == 403:
-            st.error("O SIGSIF recusou esta requisição.")
-
-        else:
-            st.warning(
-                f"O SIGSIF respondeu com HTTP {resposta.status_code}."
-            )
-
-    except Exception as erro:
-        st.error(f"Falha na conexão: {erro}")
-
-
-
 URL_SIGSIF = (
     "https://sigsif.agricultura.gov.br/"
     "sigsif_cons/%21ap_exportador_nac_pais_rep_net"
@@ -548,143 +500,84 @@ st.markdown(
     "processará os registros e preparará uma planilha Excel para download."
 )
 
-pais = st.text_input(
-    "País de destino",
-    placeholder="Digite o nome do país exatamente como aparece no SIGSIF",
-    help="Se houver países com nomes semelhantes, informe o nome completo para evitar ambiguidades."
+# Lista de países disponibilizada pelo SIGSIF
+PAISES = [
+    # A lista completa será carregada do SIGSIF
+]
+
+pais_escolhido = st.selectbox(
+    "Selecione o país:",
+    options=PAISES,
+    index=None,
+    placeholder="Digite para pesquisar um país...",
+    help="Pesquise pelo nome do país e selecione uma opção."
 )
 
 st.info("Área consultada: CARNE")
 
-if st.button("🔎 Extrair dados e gerar Excel", type="primary", use_container_width=True):
-    if not pais.strip():
-        st.warning("Digite o nome do país antes de iniciar a extração.")
-    else:
-        with st.status("Iniciando extração...", expanded=True) as status:
-            try:
-                st.write("Acessando o SIGSIF e localizando o país...")
-                with tempfile.TemporaryDirectory() as temp_dir:
-                    caminho_pdf, pais_atual = asyncio.run(baixar_pdf_sigsif(pais, temp_dir))
-                    st.write(f"Relatório obtido para: **{pais_atual}**")
-                    st.write("Transformando o PDF em uma planilha Excel...")
-                    df, caminho_excel, nome_excel = gerar_excel(caminho_pdf, pais_atual)
+if st.button(
+    "🔎 Extrair dados e gerar Excel",
+    type="primary",
+    use_container_width=True,
+    disabled=pais_escolhido is None
+):
+    with st.status("Iniciando extração...", expanded=True) as status:
+        try:
+            st.write("Acessando o SIGSIF e localizando o país...")
 
-                    if df.empty:
-                        st.warning("O PDF foi processado, mas não há registro de informações.")
-                    else:
-                        st.success(f"Extração concluída: {len(df):,} registros encontrados.")
-                        st.dataframe(df.head(30), use_container_width=True)
-                        with open(caminho_excel, "rb") as f:
-                            excel_bytes = f.read()
-                        st.download_button(
-                            "⬇️ Baixar Excel",
-                            data=excel_bytes,
-                            file_name=nome_excel,
-                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            use_container_width=True
-                        )
-                    status.update(label="Processamento finalizado", state="complete", expanded=False)
-            except Exception as e:
-                status.update(label="Não foi possível concluir a extração", state="error", expanded=True)
-                st.error(str(e))
-                st.info("Se o erro persistir, pode ser uma mudança no SIGSIF, indisponibilidade do site ou limitação do ambiente de hospedagem.")
-st.caption("Ferramenta de apoio. Confira os dados extraídos antes de utilizá-los em documentos oficiais.")
+            with tempfile.TemporaryDirectory() as temp_dir:
 
-
-# ============================================================
-# TESTE DE ABERTURA DO RELATÓRIO SIGSIF
-# ============================================================
-
-if st.button("Diagnosticar abertura do PDF"):
-
-    import asyncio
-    from playwright.async_api import async_playwright
-
-    async def diagnosticar():
-
-        async with async_playwright() as p:
-
-            browser = await p.chromium.launch(
-                headless=True
-            )
-
-            context = await browser.new_context()
-
-            page = await context.new_page()
-
-            # Registrar respostas do SIGSIF
-            def monitorar(response):
-
-                print(
-                    "STATUS:", response.status,
-                    "| TIPO:", response.headers.get(
-                        "content-type", ""
-                    ),
-                    "| URL:", response.url
+                caminho_pdf, pais_atual = asyncio.run(
+                    baixar_pdf_sigsif(pais_escolhido, temp_dir)
                 )
 
-            context.on("response", monitorar)
+                st.write(f"Relatório obtido para: **{pais_atual}**")
+                st.write("Transformando o PDF em uma planilha Excel...")
 
-            print("Acessando SIGSIF...")
+                df, caminho_excel, nome_excel = gerar_excel(
+                    caminho_pdf, pais_atual
+                )
 
-            await page.goto(
-                URL_SIGSIF,
-                wait_until="domcontentloaded",
-                timeout=60000
+                if df.empty:
+                    st.warning(
+                        "O PDF foi processado, mas não há registro de informações."
+                    )
+                else:
+                    st.success(
+                        f"Extração concluída: {len(df):,} registros encontrados."
+                    )
+
+                    st.dataframe(df.head(30), use_container_width=True)
+
+                    with open(caminho_excel, "rb") as f:
+                        excel_bytes = f.read()
+
+                    st.download_button(
+                        "⬇️ Baixar Excel",
+                        data=excel_bytes,
+                        file_name=nome_excel,
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        use_container_width=True
+                    )
+
+                status.update(
+                    label="Processamento finalizado",
+                    state="complete",
+                    expanded=False
+                )
+
+        except Exception as e:
+            status.update(
+                label="Não foi possível concluir a extração",
+                state="error",
+                expanded=True
             )
 
-            await page.wait_for_timeout(5000)
+            st.error(str(e))
 
-            # Selecionar CHINA
-            await page.locator(
-                'select[name="p_id_pais"]'
-            ).select_option(label="CHINA")
-
-            await page.wait_for_timeout(2000)
-
-            # Selecionar CARNE
-            await page.locator(
-                'select[name="p_id_area"]'
-            ).select_option(
-                value=VALOR_AREA_CARNE
+            st.info(
+                "Se o erro persistir, pode ser uma mudança no SIGSIF, "
+                "indisponibilidade do site ou limitação do ambiente de hospedagem."
             )
 
-            await page.wait_for_timeout(2000)
-
-            print("Solicitando relatório...")
-
-            async with page.expect_popup(
-                timeout=60000
-            ) as popup_info:
-
-                await page.locator(
-                    'input[name="consultar"]'
-                ).click()
-
-            nova_aba = await popup_info.value
-
-            await nova_aba.wait_for_load_state(
-                "domcontentloaded",
-                timeout=60000
-            )
-
-            await nova_aba.wait_for_timeout(5000)
-
-            print("\n========== RESULTADO ==========")
-
-            print("URL da nova aba:", nova_aba.url)
-
-            print(
-                "Título:",
-                await nova_aba.title()
-            )
-
-            print(
-                "Content-Type da navegação:",
-                nova_aba.url
-            )
-
-            await browser.close()
-
-    asyncio.run(diagnosticar())
-
+st.caption("Ferramenta de apoio. Confira os dados extraídos antes de utilizá-los em documentos oficiais.")
