@@ -352,19 +352,25 @@ async def baixar_pdf_sigsif(pais_escolhido, diretorio):
             # PREPARAR CAPTURA DA RESPOSTA PDF
             # ------------------------------------------
 
+           
+            # ------------------------------------------
+            # MONITORAR RESPOSTAS DO SIGSIF
+            # ------------------------------------------
+
             respostas_pdf = []
 
             def registrar_resposta(response):
+                respostas_pdf.append(response)
 
-                content_type = response.headers.get(
-                    "content-type", ""
-                ).lower()
+                print(
+                    "RESPOSTA:",
+                    response.status,
+                    response.headers.get("content-type", ""),
+                    response.url
+                )
 
-                if "application/pdf" in content_type:
-                    respostas_pdf.append(response)
-
-            # Monitorar respostas antes do clique
             context.on("response", registrar_resposta)
+
 
             # ------------------------------------------
             # CLICAR EM RELATÓRIO E CAPTURAR NOVA ABA
@@ -406,56 +412,47 @@ async def baixar_pdf_sigsif(pais_escolhido, diretorio):
 
             conteudo_pdf = None
 
-            # Primeira tentativa:
-            # utilizar a resposta capturada do SIGSIF
-
             for resposta in reversed(respostas_pdf):
 
                 try:
+                    if resposta.status != 200:
+                        continue
+
                     conteudo = await resposta.body()
 
-                    if b"%PDF" in conteudo[:1024]:
+                    if b"%PDF" in conteudo[:2048]:
+
                         conteudo_pdf = conteudo
+
+                        print("PDF capturado diretamente do navegador!")
+                        print("URL:", resposta.url)
+                        print("Tamanho:", len(conteudo))
+
                         break
 
-                except Exception:
-                    continue
-
-            # Segunda tentativa:
-            # solicitar diretamente o endereço do PDF
+                except Exception as erro:
+                    print("Falha ao ler resposta:", erro)
 
             if conteudo_pdf is None:
 
-                url_pdf = aba_pdf.url
+                print("Nenhum PDF válido foi capturado.")
 
-                if not url_pdf.startswith("http"):
-                    raise Exception(
-                        "O SIGSIF abriu uma nova aba, mas não foi "
-                        "possível identificar o endereço HTTP do PDF."
+                print("Respostas observadas:")
+
+                for resposta in respostas_pdf:
+                    print(
+                        resposta.status,
+                        resposta.headers.get("content-type", ""),
+                        resposta.url
                     )
 
-                print("Tentando recuperar PDF diretamente...")
-
-                resposta = await context.request.get(
-                    url_pdf,
-                    timeout=60000
+                raise Exception(
+                    "O SIGSIF abriu o relatório, mas não foi possível "
+                    "capturar o conteúdo PDF. Verifique as respostas "
+                    "HTTP registradas nos logs."
                 )
 
-                if not resposta.ok:
-                    raise Exception(
-                        f"Erro ao recuperar PDF. "
-                        f"Status HTTP: {resposta.status}"
-                    )
-
-                conteudo = await resposta.body()
-
-                if b"%PDF" not in conteudo[:1024]:
-                    raise Exception(
-                        "A resposta do SIGSIF não contém um PDF válido."
-                    )
-
-                conteudo_pdf = conteudo
-
+            
             # ------------------------------------------
             # SALVAR PDF
             # ------------------------------------------
